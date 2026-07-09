@@ -23,38 +23,40 @@ RUN pnpm --filter @open-design/daemon build && \
 
 FROM ${RUNTIME_IMAGE}
 
-RUN apk add --no-cache tini su-exec poppler-utils bash git && \
-    addgroup -S -g 1001 open-design && \
-    adduser -S -D -H -u 1001 -G open-design open-design
+RUN apk add --no-cache tini poppler-utils bash git
 
 WORKDIR /app
-COPY --from=build --chown=open-design:open-design /app/deploy/daemon ./apps/daemon
-COPY --from=build --chown=open-design:open-design /src/apps/web/out ./apps/web/out
-COPY --from=build --chown=open-design:open-design /src/skills ./skills
-COPY --from=build --chown=open-design:open-design /src/design-systems ./design-systems
-COPY --from=build --chown=open-design:open-design /src/craft ./craft
-COPY --from=build --chown=open-design:open-design /src/prompt-templates ./prompt-templates
-COPY --from=build --chown=open-design:open-design /src/assets/frames ./assets/frames
-COPY --from=build --chown=open-design:open-design /src/assets/community-pets ./assets/community-pets
-COPY --from=build --chown=open-design:open-design /src/plugins/_official ./plugins/_official
+COPY --from=build /app/deploy/daemon ./apps/daemon
+COPY --from=build /src/apps/web/out ./apps/web/out
+COPY --from=build /src/skills ./skills
+COPY --from=build /src/design-systems ./design-systems
+COPY --from=build /src/craft ./craft
+COPY --from=build /src/prompt-templates ./prompt-templates
+COPY --from=build /src/assets/frames ./assets/frames
+COPY --from=build /src/assets/community-pets ./assets/community-pets
+COPY --from=build /src/plugins/_official ./plugins/_official
 
-RUN mkdir -p /app/.od && chown -R open-design:open-design /app
+RUN mkdir -p /app/.od
 
-# Baked in while still root -- OD's daemon spawns this CLI as a local child
-# process to actually run design skills (see upstream docs/agent-adapters.md).
+# Installed as root -- OD's daemon spawns this CLI as a local child process to
+# actually run design skills (see upstream docs/agent-adapters.md).
 RUN npm install -g @anthropic-ai/claude-code
-
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
 
 ENV NODE_ENV=production
 ENV NODE_OPTIONS=--max-old-space-size=192
-ENV OD_BIND_HOST=0.0.0.0
+# :: (dual-stack) not 0.0.0.0 -- Railway's healthcheck prober connects over
+# IPv6 and can't reach an IPv4-only bind.
+ENV OD_BIND_HOST=::
 ENV OD_PORT=7456
+# Pinned inside the mounted volume (/app/.od) so `claude login` persists across
+# restarts/redeploys, and so it's the SAME home whether you log in via the
+# Railway web terminal or from the daemon's own spawned process -- this
+# service runs single-user (no non-root privilege drop; it's a single-tenant
+# box already gated behind OD_API_TOKEN, so that split just caused a
+# home-directory mismatch between login and detection for no real benefit).
+ENV HOME=/app/.od/home
 
 EXPOSE 7456
 
-# Stays root at container start so entrypoint.sh can fix volume ownership,
-# then drops to the non-root open-design user via su-exec before exec'ing CMD.
-ENTRYPOINT ["/sbin/tini", "--", "/entrypoint.sh"]
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "apps/daemon/dist/cli.js", "--no-open"]

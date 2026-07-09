@@ -23,7 +23,7 @@ RUN pnpm --filter @open-design/daemon build && \
 
 FROM ${RUNTIME_IMAGE}
 
-RUN apk add --no-cache tini poppler-utils bash git && \
+RUN apk add --no-cache tini su-exec poppler-utils bash git && \
     addgroup -S -g 1001 open-design && \
     adduser -S -D -H -u 1001 -G open-design open-design
 
@@ -44,6 +44,9 @@ RUN mkdir -p /app/.od && chown -R open-design:open-design /app
 # process to actually run design skills (see upstream docs/agent-adapters.md).
 RUN npm install -g @anthropic-ai/claude-code
 
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
 ENV NODE_ENV=production
 ENV NODE_OPTIONS=--max-old-space-size=192
 ENV OD_BIND_HOST=0.0.0.0
@@ -51,6 +54,7 @@ ENV OD_PORT=7456
 
 EXPOSE 7456
 
-USER open-design
-ENTRYPOINT ["/sbin/tini", "--"]
+# Stays root at container start so entrypoint.sh can fix volume ownership,
+# then drops to the non-root open-design user via su-exec before exec'ing CMD.
+ENTRYPOINT ["/sbin/tini", "--", "/entrypoint.sh"]
 CMD ["node", "apps/daemon/dist/cli.js", "--no-open"]

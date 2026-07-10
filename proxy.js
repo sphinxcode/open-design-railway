@@ -59,13 +59,13 @@ const server = http.createServer((req, res) => {
   if (!OPEN_PATHS.has(urlPath) && !checkAuth(req)) {
     return unauthorized(res);
   }
-  // Strip whatever Authorization the browser sent (Basic creds) -- neither
-  // the daemon nor ttyd needs it forwarded; ttyd does its own Basic Auth
-  // challenge as defense-in-depth given it's root shell access.
-  const headers = { ...req.headers };
-  delete headers['authorization'];
+  // Forward the Authorization header through unchanged -- ttyd validates its
+  // own Basic Auth (-c) against these same credentials, and the daemon
+  // simply ignores it (loopback, no token required). Previously this was
+  // stripped, which meant ttyd never saw any credentials at all and always
+  // re-challenged no matter what the user entered at the outer proxy prompt.
   const proxyReq = http.request(
-    { host: '127.0.0.1', port: targetPortFor(urlPath), path: req.url, method: req.method, headers },
+    { host: '127.0.0.1', port: targetPortFor(urlPath), path: req.url, method: req.method, headers: req.headers },
     (proxyRes) => {
       res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
       proxyRes.pipe(res);
@@ -88,14 +88,12 @@ server.on('upgrade', (req, clientSocket, head) => {
     clientSocket.destroy();
     return;
   }
-  const headers = { ...req.headers };
-  delete headers['authorization'];
   const proxyReq = http.request({
     host: '127.0.0.1',
     port: targetPortFor(urlPath),
     path: req.url,
     method: req.method,
-    headers,
+    headers: req.headers,
   });
   proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
     const headerLines = Object.entries(proxyRes.headers).map(([k, v]) => `${k}: ${v}`);

@@ -24,7 +24,8 @@ RUN pnpm --filter @open-design/daemon build && \
 FROM ${RUNTIME_IMAGE}
 
 # su-exec drops root -> open-design after start.sh fixes volume ownership.
-RUN apk add --no-cache tini bash su-exec poppler-utils git && \
+# ttyd backs the /terminal route (interactive shell, see start.sh).
+RUN apk add --no-cache tini bash su-exec poppler-utils git ttyd && \
     addgroup -S -g 1001 open-design && \
     adduser -S -D -H -u 1001 -G open-design open-design
 
@@ -43,7 +44,8 @@ RUN mkdir -p /app/.od && chown -R open-design:open-design /app
 
 # Installed as root (build time) -- OD's daemon spawns this CLI as a local
 # child process, as the non-root open-design user, to actually run design
-# skills (see upstream docs/agent-adapters.md).
+# skills (see upstream docs/agent-adapters.md). Install more agent CLIs here
+# too, or later via the /terminal shell.
 RUN npm install -g @anthropic-ai/claude-code
 
 COPY proxy.js /app/proxy.js
@@ -58,15 +60,20 @@ ENV NODE_OPTIONS=--max-old-space-size=192
 ENV OD_BIND_HOST=127.0.0.1
 ENV OD_PORT=7457
 ENV OD_INTERNAL_PORT=7457
+ENV OD_TERMINAL_PORT=7682
 # Pinned inside the mounted volume (/app/.od) so it persists across
 # restarts/redeploys. No longer holds login credentials (auth is via
 # CLAUDE_CODE_OAUTH_TOKEN env var, not a file-based login) but still used
-# for the various tool-search directories (~/.local/bin etc.).
+# for the various tool-search directories (~/.local/bin etc.) and now also
+# for whatever /terminal installs (npm -g, etc. -- those still land under
+# root's own $HOME=/root though, since ttyd runs as root; only the daemon's
+# own HOME is pinned to the volume).
 ENV HOME=/app/.od/home
 
 EXPOSE 7456
 
 # Stays root at container start so start.sh can fix volume ownership, then
-# drops both processes to the non-root open-design user via su-exec.
+# drops the daemon+proxy to the non-root open-design user via su-exec. ttyd
+# runs as root deliberately (see start.sh).
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["/app/start.sh"]

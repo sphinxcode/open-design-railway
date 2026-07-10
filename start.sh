@@ -17,10 +17,23 @@ DAEMON_PID=$!
 su-exec open-design node proxy.js &
 PROXY_PID=$!
 
-trap 'kill -TERM $DAEMON_PID $PROXY_PID 2>/dev/null' TERM INT
+# Real interactive shell at /terminal (via the proxy) -- for CLI logins that
+# need a paste-back-into-the-same-session step (e.g. `claude setup-token`,
+# which cannot complete via a one-shot exec from a different process) and for
+# installing additional coding-agent CLIs ad hoc. Loopback-only; ttyd is not
+# reachable except through the Basic-Auth proxy. Runs as root deliberately --
+# unlike the daemon, nothing here passes --permission-mode bypassPermissions,
+# so Claude Code's root guard never triggers on a plain interactive `claude`
+# run; running as root here just means npm -g / apk installs work without
+# friction. ttyd's own -c is a second Basic Auth layer (defense-in-depth --
+# this is root shell access) using the same credentials as the outer proxy.
+ttyd -p "${OD_TERMINAL_PORT:-7682}" -i 127.0.0.1 -W -b /terminal -c "${OD_PROXY_USER}:${OD_PROXY_PASS}" bash &
+TTYD_PID=$!
 
-# Fail-fast: if either process dies, tear down the other and exit so Railway
-# restarts the whole thing rather than limping along with only one half up.
+trap 'kill -TERM $DAEMON_PID $PROXY_PID $TTYD_PID 2>/dev/null' TERM INT
+
+# Fail-fast on the core pair only -- if ttyd dies it's just unavailable until
+# the next restart, no need to take down the whole design app over it.
 wait -n "$DAEMON_PID" "$PROXY_PID"
-kill -TERM $DAEMON_PID $PROXY_PID 2>/dev/null
+kill -TERM $DAEMON_PID $PROXY_PID $TTYD_PID 2>/dev/null
 wait

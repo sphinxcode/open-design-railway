@@ -7,15 +7,29 @@
 // trusted reverse proxy that injects the header server-side. This is that
 // proxy, gated with plain HTTP Basic Auth so a browser gets a normal login
 // prompt instead of needing to know the daemon's token at all.
+//
+// Also routes /terminal(/*) to a loopback-only ttyd instance instead of the
+// daemon -- a real interactive shell for CLI logins that need a paste-back
+// step in the same session (e.g. `claude setup-token`) and for installing
+// additional coding-agent CLIs without rebuilding the image.
 const http = require('http');
 
-const TARGET_PORT = process.env.OD_INTERNAL_PORT || '7457';
+const DAEMON_PORT = process.env.OD_INTERNAL_PORT || '7457';
+const TERMINAL_PORT = process.env.OD_TERMINAL_PORT || '7682';
 const LISTEN_PORT = process.env.PORT || '7456';
 const USER = process.env.OD_PROXY_USER || '';
 const PASS = process.env.OD_PROXY_PASS || '';
 // Left open so Railway's own healthcheck (and any external uptime monitor)
 // doesn't need credentials -- matches the daemon's own open-probe list.
 const OPEN_PATHS = new Set(['/api/health', '/api/version', '/api/daemon/status']);
+
+function isTerminalPath(urlPath) {
+  return urlPath === '/terminal' || urlPath.startsWith('/terminal/');
+}
+
+function targetPortFor(urlPath) {
+  return isTerminalPath(urlPath) ? TERMINAL_PORT : DAEMON_PORT;
+}
 
 function unauthorized(res) {
   res.writeHead(401, {
@@ -45,13 +59,13 @@ const server = http.createServer((req, res) => {
   if (!OPEN_PATHS.has(urlPath) && !checkAuth(req)) {
     return unauthorized(res);
   }
-  // Strip whatever Authorization the browser sent (Basic creds) -- the daemon
-  // itself needs no token at all since it only ever sees loopback traffic
-  // from this proxy.
+  // Strip whatever Authorization the browser sent (Basic creds) -- neither
+  // the daemon nor ttyd needs it forwarded; ttyd does its own Basic Auth
+  // challenge as defense-in-depth given it's root shell access.
   const headers = { ...req.headers };
   delete headers['authorization'];
   const proxyReq = http.request(
-    { host: '127.0.0.1', port: TARGET_PORT, path: req.url, method: req.method, headers },
+    { host: '127.0.0.1', port: targetPortFor(urlPath), path: req.url, method: req.method, headers },
     (proxyRes) => {
       res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
       proxyRes.pipe(res);
@@ -64,9 +78,11 @@ const server = http.createServer((req, res) => {
   req.pipe(proxyReq);
 });
 
-// The web app may use websocket upgrades for live features -- proxy those
-// too so nothing silently breaks behind the auth gate.
+// The web app uses websocket upgrades for live features, and ttyd's terminal
+// I/O is entirely websocket-based -- proxy upgrades to whichever backend the
+// path resolves to.
 server.on('upgrade', (req, clientSocket, head) => {
+  const urlPath = (req.url || '/').split('?')[0];
   if (!checkAuth(req)) {
     clientSocket.write('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="Open Design"\r\n\r\n');
     clientSocket.destroy();
@@ -76,7 +92,7 @@ server.on('upgrade', (req, clientSocket, head) => {
   delete headers['authorization'];
   const proxyReq = http.request({
     host: '127.0.0.1',
-    port: TARGET_PORT,
+    port: targetPortFor(urlPath),
     path: req.url,
     method: req.method,
     headers,
@@ -98,6 +114,6 @@ server.on('upgrade', (req, clientSocket, head) => {
 // before it moved back to loopback-only).
 server.listen(Number(LISTEN_PORT), '::', () => {
   console.log(
-    `[proxy] listening on :${LISTEN_PORT} (dual-stack) -> 127.0.0.1:${TARGET_PORT}, basic-auth ${USER ? 'enabled' : 'DISABLED'}`,
+    `[proxy] listening on :${LISTEN_PORT} (dual-stack) -> daemon 127.0.0.1:${DAEMON_PORT}, terminal 127.0.0.1:${TERMINAL_PORT} (/terminal), basic-auth ${USER ? 'enabled' : 'DISABLED'}`,
   );
 });

@@ -23,7 +23,7 @@ RUN pnpm --filter @open-design/daemon build && \
 
 FROM ${RUNTIME_IMAGE}
 
-RUN apk add --no-cache tini poppler-utils bash git
+RUN apk add --no-cache tini bash poppler-utils git
 
 WORKDIR /app
 COPY --from=build /app/deploy/daemon ./apps/daemon
@@ -42,21 +42,23 @@ RUN mkdir -p /app/.od
 # actually run design skills (see upstream docs/agent-adapters.md).
 RUN npm install -g @anthropic-ai/claude-code
 
+COPY proxy.js /app/proxy.js
+COPY start.sh /app/start.sh
+RUN chmod +x /app/start.sh
+
 ENV NODE_ENV=production
 ENV NODE_OPTIONS=--max-old-space-size=192
-# :: (dual-stack) not 0.0.0.0 -- Railway's healthcheck prober connects over
-# IPv6 and can't reach an IPv4-only bind.
-ENV OD_BIND_HOST=::
-ENV OD_PORT=7456
-# Pinned inside the mounted volume (/app/.od) so `claude login` persists across
-# restarts/redeploys, and so it's the SAME home whether you log in via the
-# Railway web terminal or from the daemon's own spawned process -- this
-# service runs single-user (no non-root privilege drop; it's a single-tenant
-# box already gated behind OD_API_TOKEN, so that split just caused a
-# home-directory mismatch between login and detection for no real benefit).
+# Loopback-only -- the Basic-Auth proxy (proxy.js) is the only thing Railway's
+# public domain points at, so the daemon itself no longer needs OD_API_TOKEN's
+# bearer gate (that guard only activates for non-loopback binds).
+ENV OD_BIND_HOST=127.0.0.1
+ENV OD_PORT=7457
+ENV OD_INTERNAL_PORT=7457
+# Pinned inside the mounted volume (/app/.od) so `claude login` / the OAuth
+# token persist across restarts/redeploys.
 ENV HOME=/app/.od/home
 
 EXPOSE 7456
 
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["node", "apps/daemon/dist/cli.js", "--no-open"]
+CMD ["/app/start.sh"]

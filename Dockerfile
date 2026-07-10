@@ -23,23 +23,27 @@ RUN pnpm --filter @open-design/daemon build && \
 
 FROM ${RUNTIME_IMAGE}
 
-RUN apk add --no-cache tini bash poppler-utils git
+# su-exec drops root -> open-design after start.sh fixes volume ownership.
+RUN apk add --no-cache tini bash su-exec poppler-utils git && \
+    addgroup -S -g 1001 open-design && \
+    adduser -S -D -H -u 1001 -G open-design open-design
 
 WORKDIR /app
-COPY --from=build /app/deploy/daemon ./apps/daemon
-COPY --from=build /src/apps/web/out ./apps/web/out
-COPY --from=build /src/skills ./skills
-COPY --from=build /src/design-systems ./design-systems
-COPY --from=build /src/craft ./craft
-COPY --from=build /src/prompt-templates ./prompt-templates
-COPY --from=build /src/assets/frames ./assets/frames
-COPY --from=build /src/assets/community-pets ./assets/community-pets
-COPY --from=build /src/plugins/_official ./plugins/_official
+COPY --from=build --chown=open-design:open-design /app/deploy/daemon ./apps/daemon
+COPY --from=build --chown=open-design:open-design /src/apps/web/out ./apps/web/out
+COPY --from=build --chown=open-design:open-design /src/skills ./skills
+COPY --from=build --chown=open-design:open-design /src/design-systems ./design-systems
+COPY --from=build --chown=open-design:open-design /src/craft ./craft
+COPY --from=build --chown=open-design:open-design /src/prompt-templates ./prompt-templates
+COPY --from=build --chown=open-design:open-design /src/assets/frames ./assets/frames
+COPY --from=build --chown=open-design:open-design /src/assets/community-pets ./assets/community-pets
+COPY --from=build --chown=open-design:open-design /src/plugins/_official ./plugins/_official
 
-RUN mkdir -p /app/.od
+RUN mkdir -p /app/.od && chown -R open-design:open-design /app
 
-# Installed as root -- OD's daemon spawns this CLI as a local child process to
-# actually run design skills (see upstream docs/agent-adapters.md).
+# Installed as root (build time) -- OD's daemon spawns this CLI as a local
+# child process, as the non-root open-design user, to actually run design
+# skills (see upstream docs/agent-adapters.md).
 RUN npm install -g @anthropic-ai/claude-code
 
 COPY proxy.js /app/proxy.js
@@ -54,11 +58,15 @@ ENV NODE_OPTIONS=--max-old-space-size=192
 ENV OD_BIND_HOST=127.0.0.1
 ENV OD_PORT=7457
 ENV OD_INTERNAL_PORT=7457
-# Pinned inside the mounted volume (/app/.od) so `claude login` / the OAuth
-# token persist across restarts/redeploys.
+# Pinned inside the mounted volume (/app/.od) so it persists across
+# restarts/redeploys. No longer holds login credentials (auth is via
+# CLAUDE_CODE_OAUTH_TOKEN env var, not a file-based login) but still used
+# for the various tool-search directories (~/.local/bin etc.).
 ENV HOME=/app/.od/home
 
 EXPOSE 7456
 
+# Stays root at container start so start.sh can fix volume ownership, then
+# drops both processes to the non-root open-design user via su-exec.
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["/app/start.sh"]
